@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0 preview
+## 0.1.0
+
+Promoted from preview to stable with the original signed tag and runtime.
 
 - Pick a Neovim profile or starter from a standalone Zsh menu.
 - Set global and project defaults, register custom launchers and open

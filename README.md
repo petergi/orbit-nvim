@@ -9,6 +9,10 @@ opens Neovim with the right `NVIM_APPNAME`. It works independently of
 
 ![Orbit showing starter templates and the selected repository](docs/orbit-wide.png)
 
+[Orbit v0.1.0](https://github.com/petergi/orbit-nvim/releases/tag/v0.1.0)
+is the first stable release. If you already use the preview, you have
+the same files and can keep your existing profiles.
+
 ## Try it from the checkout
 
 Use macOS or Linux with Python 3.9+, Neovim with `NVIM_APPNAME` support
