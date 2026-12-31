@@ -1,0 +1,39 @@
+#!/bin/sh
+# Link only the launcher. Never move a profile or edit shell startup files.
+set -eu
+usage() { echo 'Usage: ./bin/install [--dry-run]'; }
+if [ "$#" -gt 1 ]; then usage >&2; exit 2; fi
+case "${1-}" in
+  --help|-h) usage; exit 0 ;;
+  ''|--dry-run) ;;
+  *) usage >&2; exit 2 ;;
+esac
+root=$(CDPATH='' cd -P "$(dirname "$0")/.." && pwd)
+if ! command -v python3 >/dev/null 2>&1; then
+  echo 'Orbit requires Python 3.9 or later.' >&2
+  exit 1
+fi
+exec python3 -I -S -B - "$root/bin/orbit" "${1-}" <<'PY'
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 9):
+    sys.exit("Orbit requires Python 3.9 or later.")
+source = Path(sys.argv[1])
+link = Path.home() / ".local/bin/orbit"
+if not source.is_file():
+    sys.exit("Run bin/install from the Orbit checkout.")
+if link.is_symlink() and link.exists() and link.samefile(source):
+    print(f"Already linked: {link}")
+elif link.is_symlink() or link.exists():
+    sys.exit(f"Orbit will not overwrite {link}. Run the checkout's bin/orbit directly.")
+else:
+    print(f"{link} -> {source}")
+    if sys.argv[2] != "--dry-run":
+        try:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(source)
+        except OSError as exc:
+            sys.exit(f"Could not create the Orbit link: {exc}")
+        print("Keep this checkout in place and include ~/.local/bin in PATH.")
+PY

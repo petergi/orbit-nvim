@@ -1,0 +1,17 @@
+#!/bin/sh
+# Resolve the link created by bin/install, even in a checkout with spaces.
+set -eu
+entry=$0
+if [ -L "$entry" ]; then
+  target=$(readlink "$entry")
+  case "$target" in
+    /*) entry=$target ;;
+    *) entry=$(dirname "$entry")/$target ;;
+  esac
+fi
+root=$(CDPATH='' cd -P "$(dirname "$entry")/.." && pwd)
+if ! command -v python3 >/dev/null 2>&1; then
+  echo 'Orbit requires Python 3.9 or later.' >&2
+  exit 1
+fi
+exec python3 -I -S -B "$root/lib/manager/cli.py" "$@"
