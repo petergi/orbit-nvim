@@ -92,6 +92,12 @@ preview_selection() {
   fi
 }
 
+# The manager checks eligibility again before offering a removal plan.
+can_remove() {
+  [[ $mode == profiles ]] && ((selected && selected <= profiles)) &&
+    [[ $kinds[selected] == (clone|catalogue) ]]
+}
+
 draw() {
   local i index row heading count_text
   integer available divider=0 height active
@@ -184,6 +190,11 @@ draw() {
       frame+=("   j k move   Enter launch   Space default   q quit"
         "   p use for folder   c clone   b backup   r restore")
     fi
+    if can_remove; then
+      frame+=("   D remove   R recover")
+    else
+      frame+=("   R recover a removed profile")
+    fi
   else
     frame+=("   j k move   Enter review   / search   q back")
   fi
@@ -226,6 +237,8 @@ while [[ -z $action ]]; do
       else
         mode=catalogue query='' searching=false; refresh
       fi ;;
+    D) can_remove && action=remove ;;
+    R) [[ $mode == profiles ]] && action=recover ;;
     space|p|c|b|r)
       $searching && continue
       [[ $mode == profiles ]] && ((selected && selected <= profiles)) || continue
@@ -241,6 +254,7 @@ done
 close_screen || exit 1
 case $action in
   clean) exec "$ROOT/bin/orbit" clean "$@" ;;
+  recover) exec "$ROOT/bin/orbit" recover ;;
   clone)
     print -n 'New profile name (Enter to cancel): '
     IFS= read -r target || exit 0

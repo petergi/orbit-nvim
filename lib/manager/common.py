@@ -10,6 +10,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path.home()
+# An embedding application supplies these bindings in its own common module.
+ORBIT_ROOT = ROOT
+ORBIT_HOST = None
 
 
 class Error(Exception):
@@ -75,7 +78,7 @@ def locked():
         yield
 
 
-def git(cwd, *args):
+def orbit_git(cwd, *args):
     # Avoid writing to an unrelated repository when called from a Git hook.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(

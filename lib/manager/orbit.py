@@ -14,16 +14,18 @@ from common import (
     CACHE,
     CONFIG,
     DATA,
+    ORBIT_HOST,
+    ORBIT_ROOT,
     ROOT,
     STATE,
     STATE_HOME,
     Error,
     atomic_write,
     check_directory,
-    git,
     locked,
     read_record,
 )
+from common import orbit_git as git
 
 CATALOGUE = {
     "astro": "AstroNvim/template",
@@ -32,7 +34,9 @@ CATALOGUE = {
     "nvchad": "NvChad/starter",
 }
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-RESERVED = ("apogee", "nvim", STATE.name)
+RESERVED = ("apogee", "nvim", "orbit-nvim")
+COMMAND = "apogee orbit" if ORBIT_HOST else "orbit"
+LAUNCHER = ROOT / "bin" / ("apogee" if ORBIT_HOST else "orbit")
 
 
 def _name(value):
@@ -49,6 +53,8 @@ def _registry():
 
 
 def validate_registry(db):
+    from removal import validate_archives
+
     if not isinstance(db, dict):
         raise Error("Expected an Orbit registry object.")
     _name(db.setdefault("default", "nvim"))
@@ -69,6 +75,7 @@ def validate_registry(db):
                 raise Error("Invalid launcher in orbit.json.")
     for name in db["projects"].values():
         _name(name)
+    validate_archives(db)
     return db
 
 
@@ -89,7 +96,8 @@ def _profiles(db):
     if CONFIG.is_dir():
         for child in CONFIG.iterdir():
             if NAME.fullmatch(child.name) and child.name != "nvim" and _config(child):
-                profiles[child.name] = {"kind": "discovered"}
+                kind = "apogee" if ORBIT_HOST and child.name == "apogee" else "discovered"
+                profiles[child.name] = {"kind": kind}
     for name, record in db["profiles"].items():
         if name in profiles or record["kind"] == "custom":
             profiles[name] = record
@@ -99,7 +107,7 @@ def _profiles(db):
 def _profile(db, name):
     record = _profiles(db).get(_name(name))
     if not record:
-        raise Error(f"Unknown or missing profile {name}. Check 'orbit list'.")
+        raise Error(f"Unknown or missing profile {name}. Check '{COMMAND} list'.")
     return record
 
 
@@ -108,8 +116,11 @@ def default_profile() -> str:
 
 
 def set_default(name: str):
+    from removal import preference_changed
+
     db = _registry()
     _profile(db, name)
+    preference_changed(db)
     db["default"] = name
     _save(db)
 
@@ -145,7 +156,7 @@ def _inventory():
             "kind": record["kind"],
             "default": name == db["default"],
             "selected": name == active,
-            "managed": record["kind"] in ("clone", "catalogue"),
+            "managed": record["kind"] in ("clone", "catalogue", "apogee"),
             "executable": record.get("executable", "nvim"),
             "plugins": _count(DATA / name / "lazy"),
             "tools": _count(DATA / name / "mason" / "packages"),
@@ -155,6 +166,14 @@ def _inventory():
 
 def _environment():
     env = dict(os.environ)
+    # Neovim accepts relative and empty overrides. Use the same absolute
+    # roots for discovery and launch, even after changing projects.
+    env.update(
+        XDG_CONFIG_HOME=str(CONFIG),
+        XDG_DATA_HOME=str(DATA),
+        XDG_STATE_HOME=str(STATE_HOME),
+        XDG_CACHE_HOME=str(CACHE),
+    )
     bins = {str(DATA / app / "mason" / "bin") for app in RESERVED}
     current = env.get("NVIM_APPNAME", "")
     if NAME.fullmatch(current):
@@ -183,8 +202,12 @@ def _environment():
 
 def launch(name: str, args: list[str]):
     """Replace Orbit with the selected editor, preserving argv and the caller's working directory."""
+    from removal import hold_for_editor
+
     if name == "@default" and "NVIM_APPNAME" in os.environ:
         # An explicit one-off override always wins over the shell integration.
+        if NAME.fullmatch(os.environ["NVIM_APPNAME"]):
+            hold_for_editor(os.environ["NVIM_APPNAME"])
         os.execvp("nvim", ["nvim", *args])
     db = _registry()
     if name == "@default":
@@ -193,12 +216,16 @@ def launch(name: str, args: list[str]):
     env = _environment()
     if name != "nvim":
         env["NVIM_APPNAME"] = name
+    if ORBIT_HOST:
+        ORBIT_HOST.prepare_launch(profile, name, env)
     command = profile.get("executable", "nvim")
     resolved = shutil.which(command, path=env["PATH"])
     if not resolved:
         raise Error(f"The launcher for {name} is unavailable. Check PATH and its Orbit registration.")
-    if Path(resolved).samefile(ROOT / "bin/orbit"):
+    if Path(resolved).samefile(LAUNCHER):
         raise Error("Orbit cannot serve as its own editor.")
+    if profile.get("ownership"):
+        hold_for_editor(name)
     recent = STATE / "orbit-recent"
     try:
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -222,8 +249,11 @@ def _confirm(message, options):
 
 
 def _vacant(db, name):
+    from removal import check_available
+
     if _name(name).lower() in RESERVED or name in db["profiles"]:
         raise Error(f"Profile name {name} is already in use.")
+    check_available(db, name)
     for root in (CONFIG, DATA, STATE_HOME, CACHE):
         if os.path.lexists(root / name):
             raise Error(f"Refusing to use existing path {root / name}. Choose another profile name.")
@@ -275,12 +305,16 @@ def _copy_profile(source, destination):
 
 
 def _ordinary_profile(name):
-    # Copies of this distribution depend on its own launcher and state.
+    if ORBIT_HOST:
+        return  # The host also supplies its own clone and snapshot handling.
+    # Standalone Orbit cannot reconstruct a managed Apogee installation.
     if name.lower() == "apogee" or (CONFIG / name / "lua/apogee/bootstrap.lua").is_file():
         raise Error("Use ApogeeNvim's own tools to copy or recover this profile.")
 
 
 def _create(options, db):
+    from removal import identity
+
     installing = options.cmd == "install"
     target = options.target or options.source
     _vacant(db, target)
@@ -290,7 +324,7 @@ def _create(options, db):
         detail = f"Fetch {url}. Review its code before the first launch."
         record = {"kind": "catalogue", "source": source}
     else:
-        _profile(db, options.source)
+        original = _profile(db, options.source)
         _ordinary_profile(options.source)
         source = CONFIG / options.source
         if not _config(source):
@@ -300,6 +334,8 @@ def _create(options, db):
             "kind": "clone",
             "source": options.source,
         }
+        if ORBIT_HOST:
+            ORBIT_HOST.prepare_clone(original, record)
     if not _confirm(f"{detail}\nCreate {CONFIG / target}", options):
         return
     CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -322,20 +358,27 @@ def _create(options, db):
         if not _config(draft):
             raise Error("The copy would lack init.lua or init.vim. Nothing was installed.")
         _vacant(db, target)
+        record["ownership"] = identity(draft, create=True)
         draft.rename(CONFIG / target)
         db["profiles"][target] = record
         try:
-            _save(db)
+            if ORBIT_HOST and not installing:
+                ORBIT_HOST.save_clone(record, target, lambda: _save(db))
+            else:
+                _save(db)
         except BaseException:
             (CONFIG / target).rename(draft)
             raise
-    print(f"Ready. Launch with orbit launch {target}")
+    print(f"Ready. Launch with {COMMAND} launch {target}")
 
 
 def _register(options, db):
+    from removal import check_available
+
     name = _name(options.name)
     if name.lower() in RESERVED:
         raise Error("This name is reserved. Choose a different profile name.")
+    check_available(db, name)
     current = db["profiles"].get(name)
     if options.cmd == "unregister":
         if not current or current["kind"] != "custom":
@@ -352,7 +395,7 @@ def _register(options, db):
         resolved = shutil.which(program, path=_environment()["PATH"])
         if not resolved or not Path(resolved).is_absolute() or not resolved.isprintable():
             raise Error("Executable not found. Check PATH or use an absolute path.")
-        if Path(resolved).samefile(ROOT / "bin/orbit"):
+        if Path(resolved).samefile(LAUNCHER):
             raise Error("Orbit cannot serve as its own editor.")
         db["profiles"][name] = {"kind": "custom", "executable": resolved}
     _save(db)
@@ -361,6 +404,7 @@ def _register(options, db):
 
 def _recovery(options):
     from recovery import backup_profile, list_backups, restore_profile
+    from removal import check_available, identity
 
     name = _name(options.name)
     _ordinary_profile(name)
@@ -377,6 +421,8 @@ def _recovery(options):
     if options.cmd == "backups":
         print("\n".join(backups))
         return
+    db = _registry()
+    check_available(db, name)
     snapshot = options.snapshot
     if not snapshot:
         if not sys.stdin.isatty():
@@ -394,15 +440,25 @@ def _recovery(options):
     if os.path.lexists(CONFIG / name) and not _config(CONFIG / name):
         raise Error("Refusing to replace a non-profile path.")
     if _confirm(f"Replace the configuration for {name} from {snapshot}?", options):
-        restore_profile(name, snapshot)
+        # Only renew ownership for an existing, verified installation. Capture
+        # the identity of the staged directory, never an arbitrary replacement.
+        record = db["profiles"].get(name, {})
+        path = CONFIG / name
+        managed = record.get("ownership") and path.exists() and identity(path) == record["ownership"]
+        restored = restore_profile(name, snapshot, identify=identity if managed else None)
+        if managed:
+            record["ownership"] = restored
+            _save(db)
         print(f"Restored {name}.")
 
 
 def _pick(args):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise Error("The picker needs a terminal. Use 'orbit list' instead.")
+        raise Error(f"The picker needs a terminal. Use '{COMMAND} list' instead.")
     if not shutil.which("zsh"):
-        raise Error("The picker requires Zsh. Use 'orbit list' or 'orbit launch NAME'.")
+        raise Error(f"The picker requires Zsh. Use '{COMMAND} list' or '{COMMAND} launch NAME'.")
+    if ORBIT_HOST and "APOGEE_THEME" in os.environ:
+        os.environ.setdefault("ORBIT_THEME", os.environ["APOGEE_THEME"])
     fields = []
     for row in _inventory():
         for key in ("name", "kind", "plugins", "tools", "last_used", "default"):
@@ -413,7 +469,7 @@ def _pick(args):
         [
             "zsh",
             "-f",
-            str(ROOT / "lib/terminal/orbit.zsh"),
+            str(ORBIT_ROOT / "lib/terminal/orbit.zsh"),
             str(len(fields) // 6),
             *fields,
             str(len(CATALOGUE)),
@@ -425,11 +481,13 @@ def _pick(args):
 
 def _parser():
     p = argparse.ArgumentParser(
-        prog="orbit",
+        prog=COMMAND,
         description="Launch and manage independent Neovim profiles.",
         epilog="With no arguments, open the picker in a terminal or list profiles when piped.",
     )
-    p.add_argument("--version", action="version", version="Orbit " + (ROOT / "VERSION").read_text().strip())
+    p.add_argument(
+        "--version", action="version", version="Orbit " + (ORBIT_ROOT / "VERSION").read_text().strip()
+    )
     commands = p.add_subparsers(dest="cmd", required=True)
     commands.add_parser("list", help="Show profiles").add_argument("--json", action="store_true")
     commands.add_parser("catalogue", aliases=["catalog"], help="Show available starter templates")
@@ -461,10 +519,16 @@ def _parser():
     restore = commands.add_parser("restore", help="Restore a profile snapshot")
     restore.add_argument("name")
     restore.add_argument("snapshot", nargs="?")
-    for action in (backup, restore, clone, install):
+    remove = commands.add_parser("remove", help="Archive an Orbit-created configuration for recovery")
+    remove.add_argument("name")
+    commands.add_parser("removed", help="List archived IDs and profile names")
+    recover = commands.add_parser("recover", help="Bring back a removed configuration")
+    recover.add_argument("id", nargs="?")
+    for action in (backup, restore, clone, install, remove, recover):
         action.allow_abbrev = False  # Require the full confirmation flag.
-        action.add_argument("--dry-run", action="store_true", help="Show the plan without changing files")
-        action.add_argument("--yes", action="store_true", help="Confirm the plan without prompting")
+        flags = action.add_mutually_exclusive_group() if action in (remove, recover) else action
+        flags.add_argument("--dry-run", action="store_true", help="Show the plan without changing files")
+        flags.add_argument("--yes", action="store_true", help="Confirm the plan without prompting")
     return p
 
 
@@ -488,7 +552,7 @@ def main(argv: list[str]) -> int:
     options = _parser().parse_args(argv)
     # Parse before locking so help, previews and invalid invocations never create state.
     if (
-        options.cmd in ("catalogue", "catalog", "list", "backups")
+        options.cmd in ("catalogue", "catalog", "list", "backups", "removed")
         or (options.cmd == "default" and not options.name)
         or getattr(options, "dry_run", False)
     ):
@@ -517,6 +581,8 @@ def _dispatch(options) -> int:
     elif cmd in ("register", "unregister"):
         _register(options, _registry())
     elif cmd in ("project", "forget"):
+        from removal import preference_changed
+
         db = _registry()
         folder = Path(options.path).resolve()
         if cmd == "project":
@@ -526,8 +592,13 @@ def _dispatch(options) -> int:
             db["projects"][str(folder)] = options.name
         elif not db["projects"].pop(str(folder), None):
             raise Error("This directory has no preference.")
+        preference_changed(db, str(folder))
         _save(db)
         print("Updated project preference.")
+    elif cmd in ("remove", "removed", "recover"):
+        from removal import run
+
+        run(options)
     elif cmd in ("backup", "restore", "backups"):
         _recovery(options)
     elif cmd in ("clone", "install"):

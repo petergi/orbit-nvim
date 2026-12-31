@@ -79,7 +79,7 @@ def backup_profile(name):
     return directory.name
 
 
-def restore_profile(name, snapshot_id):
+def restore_profile(name, snapshot_id, *, identify=None):
     """Stage beside the profile so a failed rename can be rolled back."""
     _check_storage()
     directory = _BACKUPS / snapshot_id
@@ -92,6 +92,11 @@ def restore_profile(name, snapshot_id):
     with tempfile.TemporaryDirectory(prefix=".orbit-restore-", dir=CONFIG) as folder:
         pending = Path(folder) / "profile"
         if "link" in data:
+            # Resolve a relative link beside the final profile, not inside
+            # the staging folder. Verify again after moving the old path.
+            target = CONFIG / data["link"]
+            if not any((target / init).is_file() for init in ("init.lua", "init.vim")):
+                raise Error("The saved link no longer points to a Neovim profile.")
             pending.symlink_to(data["link"])
         else:
             shutil.copytree(tree, pending, symlinks=True)
@@ -102,10 +107,20 @@ def restore_profile(name, snapshot_id):
                 raise Error("Refusing to replace a non-profile path.")
             path.rename(saved)
         try:
+            if "link" in data and not any((target / init).is_file() for init in ("init.lua", "init.vim")):
+                raise Error("The saved link depends on the profile being replaced.")
+            restored = identify(pending, create=True) if identify else None
             pending.rename(path)
+            try:
+                if not any((path / init).is_file() for init in ("init.lua", "init.vim")):
+                    raise Error("The restored profile has no usable init.lua or init.vim.")
+            except BaseException:
+                path.rename(pending)
+                raise
         except BaseException:
             if existing:
                 saved.rename(path)
             raise
     if existing:
         print(f"Previous profile kept at {saved}")
+    return restored

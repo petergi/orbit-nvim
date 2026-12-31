@@ -8,6 +8,7 @@ import pty
 import select
 import shutil
 import struct
+import subprocess
 import tempfile
 import termios
 import time
@@ -53,11 +54,31 @@ def terminal(env, *args, columns=80, rows=24):
             raise AssertionError(f"Missing {text!r} in {data[-600:]!r}")
         data = data.partition(needle)[2]
 
+    # Keep the terminal open until the command handles the last key. Closing it
+    # early sends SIGHUP, which could make a cancellation test pass by accident.
+    finished = False
     try:
         yield fd, wait_for
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            finished, status = os.waitpid(pid, os.WNOHANG)
+            if finished:
+                if status:
+                    raise AssertionError(f"Terminal command exited with status {status}")
+                break
+            # Drain echo and final output. macOS can block PTY teardown
+            # until the master reads the final newline.
+            if select.select([fd], [], [], 0.01)[0]:
+                try:
+                    os.read(fd, 8192)
+                except OSError:
+                    pass
+        else:
+            raise AssertionError("Terminal command did not exit")
     finally:
         os.close(fd)
-        os.waitpid(pid, 0)
+        if not finished:
+            os.waitpid(pid, 0)
 
 
 @unittest.skipUnless(shutil.which("zsh"), "interactive picker requires Zsh")
@@ -155,6 +176,48 @@ printf 'Arg <%s>\\n' "$@"
             seen("\x1b[?1049l")
             seen("Updated project preference")
         self.assertEqual(json.loads(registry.read_text())["projects"], {str(self.home.resolve()): "nvim"})
+
+    def test_remove_and_recover_require_confirmation(self):
+        subprocess.run(
+            [CLI, "clone", "astro", "lab", "--yes"],
+            env=self.env,
+            cwd=self.home,
+            capture_output=True,
+            check=True,
+            timeout=8,
+        )
+        init = self.home / ".config/lab/init.lua"
+        original = init.read_bytes()
+        with terminal(self.env, columns=100, rows=14) as (fd, seen):
+            seen("R recover a removed profile")
+            # D on the original or a discovered profile must leave the picker open.
+            os.write(fd, b"DjDj")
+            seen("D remove   R recover")
+            os.write(fd, b"D")
+            seen("Proceed? [y/N] ")
+            os.write(fd, b"\r")
+        self.assertEqual(init.read_bytes(), original)
+
+        with terminal(self.env) as (fd, seen):
+            seen("Profiles")
+            os.write(fd, b"jjD")
+            seen("Proceed? [y/N] ")
+            os.write(fd, b"y\r")
+            seen("Removed lab.")
+        self.assertFalse(init.parent.exists())
+
+        for answer in (b"\r", b"y\r"):
+            with terminal(self.env) as (fd, seen):
+                seen("Profiles")
+                os.write(fd, b"R")
+                seen("Archive number (Enter to cancel): ")
+                os.write(fd, b"1\r")
+                seen("Proceed? [y/N] ")
+                self.assertFalse(init.parent.exists())
+                os.write(fd, answer)
+            if answer == b"\r":
+                self.assertFalse(init.parent.exists())
+        self.assertEqual(init.read_bytes(), original)
 
     def test_clean_session(self):
         with terminal(self.env, "pick", "example.txt") as (fd, seen):

@@ -256,6 +256,38 @@ if [ -n "$LINK" ]; then ln -s "$HOME" "$destination/bad"; fi
         self.assertEqual((self.minimal / "init.lua").read_text(), "updated after snapshot")
         self.assertEqual((other / "init.lua").read_text(), "another profile")
 
+    def test_restore_rejects_missing_link_target_without_displacing_profile(self):
+        link = self.config / "linked"
+        link.symlink_to("minimal")
+        snapshot = self.cli("backup", "linked", "--yes").splitlines()[-1]
+        link.rename(self.home / "previous-link")
+        link.symlink_to("nvim")
+        self.minimal.rename(self.home / "relocated")
+        self.cli("restore", "linked", snapshot, "--yes", ok=False)
+        self.assertEqual(os.readlink(link), "nvim")
+        self.assertFalse(list(self.config.glob(".linked-previous-*")))
+
+    @unittest.skipUnless(NVIM, "requires a local Neovim executable")
+    def test_launch_uses_discovery_roots_for_invalid_xdg_values(self):
+        self.env["PATH"] = os.path.dirname(NVIM) + os.pathsep + self.env["PATH"]
+        config = self.home / ".config" / "safe"
+        config.mkdir(parents=True)
+        (config / "init.lua").write_text("""vim.fn.writefile({
+  vim.fn.stdpath("config"), vim.fn.stdpath("data"),
+  vim.fn.stdpath("cache"), vim.fn.stdpath("state")
+}, vim.env.HOME .. "/loaded")
+""")
+        for raw in ("", "relative"):
+            with self.subTest(override=raw):
+                for kind in ("CONFIG", "DATA", "CACHE", "STATE"):
+                    self.env[f"XDG_{kind}_HOME"] = raw
+                self.cli("launch", "safe", "--headless", "--noplugin", "-i", "NONE", "+qa")
+                expected = [
+                    str(self.home / d / "safe") for d in (".config", ".local/share", ".cache", ".local/state")
+                ]
+                self.assertEqual((self.home / "loaded").read_text().splitlines(), expected)
+                (self.home / "loaded").unlink()
+
     def test_registry_symlink_cannot_redirect_writes(self):
         self.registry.parent.mkdir(mode=0o700, parents=True)
         unrelated = self.home / "unrelated.json"
