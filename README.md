@@ -48,6 +48,8 @@ leave. Narrow windows move the details below the choices.
 | **p** | Remember a profile for this folder and its children |
 | **c** | Clone the selected configuration under a new name |
 | **b / r** | Back up or restore the configuration |
+| **D** | Review removal of a clone or starter |
+| **R** | Choose a removed configuration to recover |
 | **i** | Browse AstroNvim, Kickstart, LazyVim and NvChad starters |
 
 To see where a template would go, try `orbit install kickstart --dry-run`.
@@ -76,6 +78,33 @@ nonstandard top-level files. Review custom paths before launching a copy.
 The nearest parent folder with a preference wins. An explicit
 `NVIM_APPNAME` takes priority for `@default`. To remove the association,
 run `orbit forget` in the same folder. This keeps the profile.
+
+## Remove a trial profile and bring it back
+
+Close every editor using the profile first. Select the copy in the picker
+and press **Shift-d**. Review the paths and affected project choices.
+Press Enter to cancel or type **y** to confirm. **Shift-r** opens the
+recovery list. Lowercase **r** restores a snapshot instead.
+
+For the example above, run these in a terminal.
+
+```sh
+orbit remove lab --dry-run
+orbit remove lab
+orbit removed
+orbit recover
+```
+
+Orbit moves the configuration to a hidden sibling named
+`.orbit-removed-<ID>`. It keeps the name reserved and leaves plugins,
+state, caches and backups in place. A removed global default falls back
+to `nvim`. Recovery restores previous choices unless you made a new
+selection. If interrupted, use the same recovery list to finish.
+
+Only clones and starters that this installation can verify are eligible.
+Original, discovered, linked and older unverified profiles stay in place.
+Orbit checks editor locks and standard swap files. A separately launched
+editor can leave neither. See [safety limits](SECURITY.md).
 
 ## Backup and restore
 
@@ -112,15 +141,11 @@ already use another profile switcher.
 - See `orbit --help` for scripting commands and `orbit list --json` for
   a machine-readable inventory.
 
-## Planned work
-
-- [ ] Add **Remove install** to the picker and command line. Show affected
-  paths and defaults before confirming, offer a recoverable backup and
-  protect active profiles and shared files.
-
 ## Licence and origins
 
-Orbit is derived from ApogeeNvim’s profile manager and distributed under
-[GPLv3](LICENSE). The picker includes [Lyra](vendor/lyra/README.md), a
+Orbit is derived from
+[ApogeeNvim’s profile manager](https://github.com/petergi/ApogeeNvim)
+and distributed under [GPLv3](LICENSE). The picker includes
+[Lyra](vendor/lyra/README.md), a
 native Zsh terminal toolkit. Starter configurations belong to their
 respective projects and are fetched only on request.
